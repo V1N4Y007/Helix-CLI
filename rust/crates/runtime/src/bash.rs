@@ -36,7 +36,11 @@ pub struct BashCommandInput {
     pub isolate_network: Option<bool>,
     #[serde(rename = "filesystemMode")]
     pub filesystem_mode: Option<FilesystemIsolationMode>,
-    #[serde(rename = "allowedMounts")]
+    #[serde(
+        rename = "allowedMounts",
+        default,
+        deserialize_with = "deserialize_optional_string_array_from_string"
+    )]
     pub allowed_mounts: Option<Vec<String>>,
 }
 
@@ -104,6 +108,35 @@ where
     match v {
         Some(serde_json::Value::Number(n)) => Ok(n.as_u64()),
         Some(serde_json::Value::String(s)) => Ok(s.parse::<u64>().ok()),
+        _ => Ok(None),
+    }
+}
+
+pub fn deserialize_optional_string_array_from_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    match v {
+        Some(serde_json::Value::Array(arr)) => {
+            let mut res = Vec::new();
+            for item in arr {
+                if let serde_json::Value::String(s) = item {
+                    res.push(s);
+                }
+            }
+            Ok(Some(res))
+        }
+        Some(serde_json::Value::String(s)) => {
+            let s_normalized = s.replace('\'', "\"");
+            if let Ok(arr) = serde_json::from_str::<Vec<String>>(&s_normalized) {
+                Ok(Some(arr))
+            } else {
+                Ok(Some(vec![s]))
+            }
+        }
         _ => Ok(None),
     }
 }

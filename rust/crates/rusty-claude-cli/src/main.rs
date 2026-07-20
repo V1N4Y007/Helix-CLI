@@ -1451,7 +1451,7 @@ fn validate_model_syntax(model: &str) -> Result<(), String> {
     }
     // Known aliases are always valid
     match trimmed {
-        "opus" | "sonnet" | "haiku" => return Ok(()),
+        "opus" | "sonnet" | "haiku" | "kimi" => return Ok(()),
         _ => {}
     }
     // Check for spaces (malformed)
@@ -1483,6 +1483,10 @@ fn validate_model_syntax(model: &str) -> Result<(), String> {
             err_msg.push_str("\nDid you mean `z-ai/");
             err_msg.push_str(trimmed);
             err_msg.push_str("`? (Requires NVIDIA_API_KEY env var)");
+        } else if trimmed.starts_with("kimi-") {
+            err_msg.push_str("\nDid you mean `kimi/");
+            err_msg.push_str(trimmed);
+            err_msg.push_str("`? (Requires MOONSHOT_API_KEY env var)");
         }
         return Err(err_msg);
     }

@@ -44,6 +44,9 @@ impl ProviderClient {
                     Some(meta) if meta.auth_env == "DASHSCOPE_API_KEY" => {
                         OpenAiCompatConfig::dashscope()
                     }
+                    Some(meta) if meta.auth_env == "MOONSHOT_API_KEY" => {
+                        OpenAiCompatConfig::moonshot()
+                    }
                     Some(meta) => {
                         let mut config = OpenAiCompatConfig::openai();
                         config.api_key_env = meta.auth_env;

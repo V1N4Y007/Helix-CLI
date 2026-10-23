@@ -16,3 +16,8 @@ payload*.json
 scratch_*.rs
 helix-sec-*.json
 helix-sec-report.html
+*.log
+test*.py
+out.txt
+system_prompt.txt
+zenmux_models.json

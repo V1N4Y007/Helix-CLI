@@ -13,6 +13,8 @@ pub enum ProviderClient {
     OpenAi(OpenAiCompatClient),
     /// NVIDIA NIM hosted inference (OpenAI-compatible).
     NvidiaAi(OpenAiCompatClient),
+    /// Hugging Face Inference Providers (OpenAI-compatible).
+    HuggingFace(OpenAiCompatClient),
 }
 
 impl ProviderClient {
@@ -36,6 +38,9 @@ impl ProviderClient {
             ProviderKind::NvidiaAi => Ok(Self::NvidiaAi(OpenAiCompatClient::from_env(
                 OpenAiCompatConfig::nvidia_nim(),
             )?)),
+            ProviderKind::HuggingFace => Ok(Self::HuggingFace(OpenAiCompatClient::from_env(
+                OpenAiCompatConfig::huggingface(),
+            )?)),
             ProviderKind::OpenAi => {
                 // DashScope models (qwen-*) also return ProviderKind::OpenAi because they
                 // speak the OpenAI wire format, but they need the DashScope config which
@@ -46,6 +51,9 @@ impl ProviderClient {
                     }
                     Some(meta) if meta.auth_env == "MOONSHOT_API_KEY" => {
                         OpenAiCompatConfig::moonshot()
+                    }
+                    Some(meta) if meta.auth_env == "HF_API_KEY" => {
+                        OpenAiCompatConfig::huggingface()
                     }
                     Some(meta) => {
                         let mut config = OpenAiCompatConfig::openai();
@@ -68,6 +76,7 @@ impl ProviderClient {
             Self::Xai(_) => ProviderKind::Xai,
             Self::OpenAi(_) => ProviderKind::OpenAi,
             Self::NvidiaAi(_) => ProviderKind::NvidiaAi,
+            Self::HuggingFace(_) => ProviderKind::HuggingFace,
         }
     }
 
@@ -83,7 +92,7 @@ impl ProviderClient {
     pub fn prompt_cache_stats(&self) -> Option<PromptCacheStats> {
         match self {
             Self::Anthropic(client) => client.prompt_cache_stats(),
-            Self::Xai(_) | Self::OpenAi(_) | Self::NvidiaAi(_) => None,
+            Self::Xai(_) | Self::OpenAi(_) | Self::NvidiaAi(_) | Self::HuggingFace(_) => None,
         }
     }
 
@@ -91,7 +100,7 @@ impl ProviderClient {
     pub fn take_last_prompt_cache_record(&self) -> Option<PromptCacheRecord> {
         match self {
             Self::Anthropic(client) => client.take_last_prompt_cache_record(),
-            Self::Xai(_) | Self::OpenAi(_) | Self::NvidiaAi(_) => None,
+            Self::Xai(_) | Self::OpenAi(_) | Self::NvidiaAi(_) | Self::HuggingFace(_) => None,
         }
     }
 
@@ -101,9 +110,10 @@ impl ProviderClient {
     ) -> Result<MessageResponse, ApiError> {
         match self {
             Self::Anthropic(client) => client.send_message(request).await,
-            Self::Xai(client) | Self::OpenAi(client) | Self::NvidiaAi(client) => {
-                client.send_message(request).await
-            }
+            Self::Xai(client)
+            | Self::OpenAi(client)
+            | Self::NvidiaAi(client)
+            | Self::HuggingFace(client) => client.send_message(request).await,
         }
     }
 
@@ -116,7 +126,10 @@ impl ProviderClient {
                 .stream_message(request)
                 .await
                 .map(MessageStream::Anthropic),
-            Self::Xai(client) | Self::OpenAi(client) | Self::NvidiaAi(client) => client
+            Self::Xai(client)
+            | Self::OpenAi(client)
+            | Self::NvidiaAi(client)
+            | Self::HuggingFace(client) => client
                 .stream_message(request)
                 .await
                 .map(MessageStream::OpenAiCompat),
@@ -251,6 +264,27 @@ mod tests {
                 );
             }
             other => panic!("Expected ProviderClient::OpenAi for qwen-plus, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn huggingface_model_builds_huggingface_client() {
+        let _lock = env_lock();
+        let _hf_key = EnvVarGuard::set("HF_API_KEY", Some("hf_test_api_key"));
+        let _hf_token = EnvVarGuard::set("HF_TOKEN", None);
+
+        let client = ProviderClient::from_model("clouditera/secgpt:featherless-ai");
+        assert!(
+            client.is_ok(),
+            "clouditera/secgpt:featherless-ai with HF_API_KEY set should build successfully: {:?}",
+            client.err()
+        );
+
+        match client.unwrap() {
+            ProviderClient::HuggingFace(hf_client) => {
+                assert_eq!(hf_client.base_url(), "https://router.huggingface.co/v1");
+            }
+            other => panic!("Expected ProviderClient::HuggingFace, got: {other:?}"),
         }
     }
 }

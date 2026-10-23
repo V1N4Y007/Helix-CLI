@@ -148,8 +148,10 @@ choco install nmap sqlmap
 
 | Provider | Env Var | Notes |
 |---|---|---|
+| Hugging Face | `HF_API_KEY` or `HF_TOKEN` | Featherless AI & HF Inference Providers (`clouditera/secgpt:featherless-ai`) |
 | Nvidia NIM | `NVIDIA_API_KEY` | Free tier, llama-3.3-70b-instruct |
 | Anthropic | `ANTHROPIC_API_KEY` | claude-* models |
 | OpenAI | `OPENAI_API_KEY` | gpt-* models |
 
+Models with `hf/`, `clouditera/`, or `:featherless-ai` prefix/suffix route automatically to Hugging Face.
 Models with `meta/`, `nvidia/`, `mistralai/`, `google/`, `microsoft/`, `deepseek/` prefix route automatically to NIM.

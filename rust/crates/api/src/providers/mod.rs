@@ -35,6 +35,8 @@ pub enum ProviderKind {
     OpenAi,
     /// NVIDIA NIM hosted inference (OpenAI-compatible endpoint).
     NvidiaAi,
+    /// Hugging Face Inference Providers (OpenAI-compatible endpoint).
+    HuggingFace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +153,15 @@ const MODEL_REGISTRY: &[(&str, ProviderMetadata)] = &[
             default_base_url: openai_compat::DEFAULT_NVIDIA_BASE_URL,
         },
     ),
+    (
+        "secgpt",
+        ProviderMetadata {
+            provider: ProviderKind::HuggingFace,
+            auth_env: "HF_API_KEY",
+            base_url_env: "HF_BASE_URL",
+            default_base_url: openai_compat::DEFAULT_HUGGINGFACE_BASE_URL,
+        },
+    ),
 ];
 
 #[must_use]
@@ -181,6 +192,10 @@ pub fn resolve_model_alias(model: &str) -> String {
                     "glm" => "glm-5.1",
                     _ => trimmed,
                 },
+                ProviderKind::HuggingFace => match *alias {
+                    "secgpt" => "clouditera/secgpt:featherless-ai",
+                    _ => trimmed,
+                },
             })
         })
         .map_or_else(|| trimmed.to_string(), ToOwned::to_owned)
@@ -203,6 +218,21 @@ pub fn metadata_for_model(model: &str) -> Option<ProviderMetadata> {
             auth_env: "XAI_API_KEY",
             base_url_env: "XAI_BASE_URL",
             default_base_url: openai_compat::DEFAULT_XAI_BASE_URL,
+        });
+    }
+    // Hugging Face Inference Providers — clouditera/*, hf/*, huggingface/*, *:featherless-ai.
+    // Reads HF_API_KEY / HF_TOKEN; base URL defaults to router.huggingface.co/v1.
+    if canonical.starts_with("hf/")
+        || canonical.starts_with("huggingface/")
+        || canonical.starts_with("clouditera/")
+        || canonical.contains("featherless-ai")
+        || canonical == "clouditera/secgpt:featherless-ai"
+    {
+        return Some(ProviderMetadata {
+            provider: ProviderKind::HuggingFace,
+            auth_env: "HF_API_KEY",
+            base_url_env: "HF_BASE_URL",
+            default_base_url: openai_compat::DEFAULT_HUGGINGFACE_BASE_URL,
         });
     }
     // NVIDIA NIM hosted inference — z-ai/*, glm-*, nim/*, and meta/* prefixes.
@@ -252,7 +282,10 @@ pub fn metadata_for_model(model: &str) -> Option<ProviderMetadata> {
         });
     }
     // Kimi models (kimi-k2.5, kimi-k1.5, etc.) via Moonshot native API.
-    if canonical.starts_with("kimi/") || canonical.starts_with("kimi-") {
+    if canonical.starts_with("kimi/")
+        || canonical.starts_with("kimi-")
+        || canonical.starts_with("moonshotai/")
+    {
         return Some(ProviderMetadata {
             provider: ProviderKind::OpenAi,
             auth_env: "MOONSHOT_API_KEY",
@@ -267,6 +300,10 @@ pub fn metadata_for_model(model: &str) -> Option<ProviderMetadata> {
 pub fn detect_provider_kind(model: &str) -> ProviderKind {
     if let Some(metadata) = metadata_for_model(model) {
         return metadata.provider;
+    }
+    // HF_API_KEY / HF_TOKEN present without a recognised model prefix: route to Hugging Face.
+    if openai_compat::has_api_key("HF_API_KEY") || openai_compat::has_api_key("HF_TOKEN") {
+        return ProviderKind::HuggingFace;
     }
     // NVIDIA_API_KEY present without a recognised model prefix: route to NIM.
     if openai_compat::has_api_key("NVIDIA_API_KEY") {
@@ -305,6 +342,12 @@ pub fn max_tokens_for_model(model: &str) -> u32 {
             let canonical = resolve_model_alias(model);
             if canonical.contains("opus") {
                 32_000
+            } else if canonical.starts_with("hf/")
+                || canonical.starts_with("huggingface/")
+                || canonical.starts_with("clouditera/")
+                || canonical.contains("featherless-ai")
+            {
+                1024
             } else {
                 64_000
             }
@@ -345,6 +388,10 @@ pub fn model_token_limit(model: &str) -> Option<ModelTokenLimit> {
         }),
         // Kimi models via DashScope (Moonshot AI)
         // Source: https://platform.moonshot.cn/docs/intro
+        "moonshotai/kimi-k3-free" | "kimi-k3-free" => Some(ModelTokenLimit {
+            max_output_tokens: 64_000,
+            context_window_tokens: 1_000_000,
+        }),
         "kimi-k2.5" | "kimi-k1.5" => Some(ModelTokenLimit {
             max_output_tokens: 16_384,
             context_window_tokens: 256_000,
@@ -353,6 +400,11 @@ pub fn model_token_limit(model: &str) -> Option<ModelTokenLimit> {
         // Source: NVIDIA NIM / Zhipu AI documentation.
         "glm-5.1" | "glm" => Some(ModelTokenLimit {
             max_output_tokens: 8_192,
+            context_window_tokens: 131_072,
+        }),
+        // Featherless AI / Hugging Face secgpt model (max output 1024 tokens for HF free tier compatibility)
+        "clouditera/secgpt:featherless-ai" | "secgpt" => Some(ModelTokenLimit {
+            max_output_tokens: 1024,
             context_window_tokens: 131_072,
         }),
         _ => None,
@@ -412,6 +464,16 @@ const FOREIGN_PROVIDER_ENV_VARS: &[(&str, &str, &str)] = &[
         "DASHSCOPE_API_KEY",
         "Alibaba DashScope",
         "prefix your model name with `qwen/` or `qwen-` (e.g. `--model qwen-plus`) so prefix routing selects the DashScope backend",
+    ),
+    (
+        "HF_API_KEY",
+        "Hugging Face",
+        "prefix your model name with `hf/` or `clouditera/` (e.g. `--model clouditera/secgpt:featherless-ai`) so prefix routing selects Hugging Face",
+    ),
+    (
+        "HF_TOKEN",
+        "Hugging Face",
+        "prefix your model name with `hf/` or `clouditera/` (e.g. `--model clouditera/secgpt:featherless-ai`) so prefix routing selects Hugging Face",
     ),
 ];
 
@@ -547,7 +609,7 @@ mod tests {
     /// environment variables so concurrent test threads cannot observe
     /// each other's partially-applied state while probing the foreign
     /// provider credential sniffer.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
             .lock()
@@ -558,13 +620,13 @@ mod tests {
     /// the original value on construction, applies the requested override
     /// (set or remove), and restores the original on drop so tests leave
     /// the process env untouched even when they panic mid-assertion.
-    struct EnvVarGuard {
+    pub(crate) struct EnvVarGuard {
         key: &'static str,
         original: Option<OsString>,
     }
 
     impl EnvVarGuard {
-        fn set(key: &'static str, value: Option<&str>) -> Self {
+        pub(crate) fn set(key: &'static str, value: Option<&str>) -> Self {
             let original = std::env::var_os(key);
             match value {
                 Some(value) => std::env::set_var(key, value),
@@ -1221,6 +1283,34 @@ NO_EQUALS_LINE
             provider,
             ProviderKind::OpenAi,
             "OPENAI_BASE_URL should win over Anthropic fallback for unknown models"
+        );
+    }
+
+    #[test]
+    fn huggingface_model_resolution_and_metadata() {
+        assert_eq!(
+            resolve_model_alias("secgpt"),
+            "clouditera/secgpt:featherless-ai"
+        );
+
+        let meta = super::metadata_for_model("clouditera/secgpt:featherless-ai")
+            .expect("should return metadata for secgpt");
+        assert_eq!(meta.provider, ProviderKind::HuggingFace);
+        assert_eq!(meta.auth_env, "HF_API_KEY");
+        assert_eq!(meta.base_url_env, "HF_BASE_URL");
+        assert_eq!(meta.default_base_url, "https://router.huggingface.co/v1");
+
+        let meta_hf = super::metadata_for_model("hf/some-model")
+            .expect("should return metadata for hf/ prefix");
+        assert_eq!(meta_hf.provider, ProviderKind::HuggingFace);
+
+        let meta_featherless = super::metadata_for_model("org/model:featherless-ai")
+            .expect("should return metadata for featherless-ai suffix");
+        assert_eq!(meta_featherless.provider, ProviderKind::HuggingFace);
+
+        assert_eq!(
+            detect_provider_kind("clouditera/secgpt:featherless-ai"),
+            ProviderKind::HuggingFace
         );
     }
 

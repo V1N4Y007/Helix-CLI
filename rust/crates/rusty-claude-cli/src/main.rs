@@ -148,11 +148,7 @@ impl ModelProvenance {
 }
 
 fn max_tokens_for_model(model: &str) -> u32 {
-    if model.contains("opus") {
-        32_000
-    } else {
-        64_000
-    }
+    api::max_tokens_for_model(model)
 }
 // Build-time constants injected by build.rs (fall back to static values when
 // build.rs hasn't run, e.g. in doc-test or unusual toolchain environments).
@@ -1611,6 +1607,7 @@ fn provider_label(kind: ProviderKind) -> &'static str {
         ProviderKind::Xai => "xai",
         ProviderKind::OpenAi => "openai",
         ProviderKind::NvidiaAi => "nvidia-nim",
+        ProviderKind::HuggingFace => "huggingface",
     }
 }
 
@@ -7946,17 +7943,20 @@ impl AnthropicRuntimeClient {
                     .with_prompt_cache(PromptCache::new(session_id));
                 ApiProviderClient::Anthropic(inner)
             }
-            ProviderKind::Xai | ProviderKind::OpenAi | ProviderKind::NvidiaAi => {
+            ProviderKind::Xai
+            | ProviderKind::OpenAi
+            | ProviderKind::NvidiaAi
+            | ProviderKind::HuggingFace => {
                 // The api crate's `ProviderClient::from_model_with_anthropic_auth`
                 // with `None` for the anthropic auth routes via
                 // `detect_provider_kind` and builds an
                 // `OpenAiCompatClient::from_env` with the matching
-                // `OpenAiCompatConfig` (openai / xai / dashscope / nvidia-nim).
+                // `OpenAiCompatConfig` (openai / xai / dashscope / nvidia-nim / huggingface).
                 // That reads the correct API-key env var and BASE_URL
                 // override internally, so this one call covers OpenAI,
-                // OpenRouter, xAI, DashScope, NVIDIA NIM, Ollama, and any
-                // other OpenAI-compat endpoint users configure via
-                // `OPENAI_BASE_URL` / `XAI_BASE_URL` / `NVIDIA_BASE_URL`.
+                // OpenRouter, xAI, DashScope, NVIDIA NIM, Hugging Face, Ollama,
+                // and any other OpenAI-compat endpoint users configure via
+                // `OPENAI_BASE_URL` / `XAI_BASE_URL` / `NVIDIA_BASE_URL` / `HF_BASE_URL`.
                 ApiProviderClient::from_model_with_anthropic_auth(&resolved_model, None)?
             }
         };
@@ -8144,7 +8144,8 @@ impl AnthropicRuntimeClient {
                 ApiStreamEvent::ContentBlockStop(_) => {
                     block_has_thinking_summary = false;
                     if let Some(rendered) = markdown_stream.flush(&renderer) {
-                        write!(out, "{rendered}")
+                        let trailing = if rendered.ends_with('\n') { "" } else { "\n" };
+                        write!(out, "{rendered}{trailing}")
                             .and_then(|()| out.flush())
                             .map_err(|error| RuntimeError::new(error.to_string()))?;
                     }
@@ -8165,7 +8166,8 @@ impl AnthropicRuntimeClient {
                 ApiStreamEvent::MessageStop(_) => {
                     saw_stop = true;
                     if let Some(rendered) = markdown_stream.flush(&renderer) {
-                        write!(out, "{rendered}")
+                        let trailing = if rendered.ends_with('\n') { "" } else { "\n" };
+                        write!(out, "{rendered}{trailing}")
                             .and_then(|()| out.flush())
                             .map_err(|error| RuntimeError::new(error.to_string()))?;
                     }

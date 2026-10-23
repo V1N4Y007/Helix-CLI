@@ -22,6 +22,8 @@ pub const DEFAULT_DASHSCOPE_BASE_URL: &str = "https://dashscope.aliyuncs.com/com
 /// NVIDIA NIM hosted inference endpoint (OpenAI-compatible).
 pub const DEFAULT_NVIDIA_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_MOONSHOT_BASE_URL: &str = "https://api.moonshot.cn/v1";
+/// Hugging Face Inference Providers endpoint (OpenAI-compatible).
+pub const DEFAULT_HUGGINGFACE_BASE_URL: &str = "https://router.huggingface.co/v1";
 const REQUEST_ID_HEADER: &str = "request-id";
 const ALT_REQUEST_ID_HEADER: &str = "x-request-id";
 const DEFAULT_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -46,6 +48,7 @@ const OPENAI_ENV_VARS: &[&str] = &["OPENAI_API_KEY"];
 const DASHSCOPE_ENV_VARS: &[&str] = &["DASHSCOPE_API_KEY"];
 const NVIDIA_ENV_VARS: &[&str] = &["NVIDIA_API_KEY"];
 const MOONSHOT_ENV_VARS: &[&str] = &["MOONSHOT_API_KEY"];
+const HUGGINGFACE_ENV_VARS: &[&str] = &["HF_API_KEY", "HF_TOKEN"];
 
 // Provider-specific request body size limits in bytes
 const XAI_MAX_REQUEST_BODY_BYTES: usize = 52_428_800; // 50MB
@@ -53,6 +56,7 @@ const OPENAI_MAX_REQUEST_BODY_BYTES: usize = 104_857_600; // 100MB
 const DASHSCOPE_MAX_REQUEST_BODY_BYTES: usize = 6_291_456; // 6MB (observed limit in dogfood)
 const NVIDIA_MAX_REQUEST_BODY_BYTES: usize = OPENAI_MAX_REQUEST_BODY_BYTES; // 100MB (same as OpenAI)
 const MOONSHOT_MAX_REQUEST_BODY_BYTES: usize = OPENAI_MAX_REQUEST_BODY_BYTES; // 100MB
+const HUGGINGFACE_MAX_REQUEST_BODY_BYTES: usize = OPENAI_MAX_REQUEST_BODY_BYTES; // 100MB
 
 impl OpenAiCompatConfig {
     #[must_use]
@@ -119,6 +123,20 @@ impl OpenAiCompatConfig {
         }
     }
 
+    /// Hugging Face Inference Providers endpoint.
+    /// Uses the OpenAI-compatible REST shape at /v1.
+    /// Reads `HF_API_KEY` / `HF_TOKEN` and `HF_BASE_URL` from the environment.
+    #[must_use]
+    pub const fn huggingface() -> Self {
+        Self {
+            provider_name: "Hugging Face",
+            api_key_env: "HF_API_KEY",
+            base_url_env: "HF_BASE_URL",
+            default_base_url: DEFAULT_HUGGINGFACE_BASE_URL,
+            max_request_body_bytes: HUGGINGFACE_MAX_REQUEST_BODY_BYTES,
+        }
+    }
+
     #[must_use]
     pub fn credential_env_vars(self) -> &'static [&'static str] {
         match self.provider_name {
@@ -127,6 +145,7 @@ impl OpenAiCompatConfig {
             "DashScope" => DASHSCOPE_ENV_VARS,
             "NVIDIA NIM" => NVIDIA_ENV_VARS,
             "Moonshot" => MOONSHOT_ENV_VARS,
+            "Hugging Face" => HUGGINGFACE_ENV_VARS,
             _ => &[],
         }
     }
@@ -166,7 +185,19 @@ impl OpenAiCompatClient {
     }
 
     pub fn from_env(config: OpenAiCompatConfig) -> Result<Self, ApiError> {
-        let api_key = match read_env_non_empty(config.api_key_env)? {
+        let mut api_key = None;
+        for env_var in config.credential_env_vars() {
+            if let Some(key) = read_env_non_empty(env_var)? {
+                api_key = Some(key);
+                break;
+            }
+        }
+        if api_key.is_none() {
+            if let Some(key) = read_env_non_empty(config.api_key_env)? {
+                api_key = Some(key);
+            }
+        }
+        let api_key = match api_key {
             Some(key) => key,
             None if config.default_base_url.contains("localhost") => "ollama".to_string(),
             None => {
@@ -447,6 +478,7 @@ struct OpenAiSseParser {
     buffer: Vec<u8>,
     provider: String,
     model: String,
+    saw_done: bool,
 }
 
 impl OpenAiSseParser {
@@ -455,6 +487,7 @@ impl OpenAiSseParser {
             buffer: Vec::new(),
             provider: provider.into(),
             model: model.into(),
+            saw_done: false,
         }
     }
 
@@ -463,8 +496,10 @@ impl OpenAiSseParser {
         let mut events = Vec::new();
 
         while let Some(frame) = next_sse_frame(&mut self.buffer) {
-            if let Some(event) = parse_sse_frame(&frame, &self.provider, &self.model)? {
-                events.push(event);
+            match parse_sse_frame(&frame, &self.provider, &self.model)? {
+                Some(ParsedSseFrame::Chunk(event)) => events.push(event),
+                Some(ParsedSseFrame::Done) => self.saw_done = true,
+                None => {}
             }
         }
 
@@ -503,6 +538,7 @@ impl StreamState {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn ingest_chunk(&mut self, chunk: ChatCompletionChunk) -> Result<Vec<StreamEvent>, ApiError> {
         let mut events = Vec::new();
         if !self.message_started {
@@ -876,6 +912,13 @@ pub fn is_reasoning_model(model: &str) -> bool {
         || canonical.contains("thinking")
         // NVIDIA NIM GLM-5.1: reasoning model — strip temperature/top_p
         || canonical.starts_with("glm")
+        // Moonshot AI Kimi reasoning models
+        || canonical.starts_with("kimi")
+        // Featherless AI & SecGPT security reasoning models
+        || canonical.contains("secgpt")
+        || canonical.contains("featherless")
+        || canonical.contains("reasoning")
+        || canonical.contains("r1")
 }
 
 /// Strip routing prefix (e.g., "openai/gpt-4" → "gpt-4") for the wire.
@@ -886,7 +929,10 @@ fn strip_routing_prefix(model: &str) -> &str {
         let prefix = &model[..pos];
         // Only strip if the prefix before "/" is a known routing prefix,
         // not if "/" appears in the middle of the model name for other reasons.
-        if matches!(prefix, "openai" | "xai" | "grok" | "qwen" | "kimi") {
+        if matches!(
+            prefix,
+            "openai" | "xai" | "grok" | "qwen" | "kimi" | "hf" | "huggingface"
+        ) {
             &model[pos + 1..]
         } else {
             model
@@ -1202,6 +1248,7 @@ pub fn flatten_tool_result_content(content: &[ToolResultContentBlock]) -> String
 /// The `OpenAI` `/responses` endpoint validates schemas strictly and rejects
 /// objects that omit these fields; `/chat/completions` is lenient but also
 /// accepts them, so we normalise unconditionally.
+#[allow(dead_code)]
 fn normalize_object_schema(schema: &mut Value) {
     if let Some(obj) = schema.as_object_mut() {
         if obj.get("type").and_then(Value::as_str) == Some("object") {
@@ -1228,8 +1275,8 @@ fn normalize_object_schema(schema: &mut Value) {
 }
 
 fn openai_tool_definition(tool: &ToolDefinition) -> Value {
-    let mut parameters = tool.input_schema.clone();
-    normalize_object_schema(&mut parameters);
+    let parameters = tool.input_schema.clone();
+    // normalize_object_schema(&mut parameters);
     json!({
         "type": "function",
         "function": {
@@ -1326,11 +1373,16 @@ fn next_sse_frame(buffer: &mut Vec<u8>) -> Option<String> {
     Some(String::from_utf8_lossy(&frame[..frame_len]).into_owned())
 }
 
+enum ParsedSseFrame {
+    Chunk(ChatCompletionChunk),
+    Done,
+}
+
 fn parse_sse_frame(
     frame: &str,
     provider: &str,
     model: &str,
-) -> Result<Option<ChatCompletionChunk>, ApiError> {
+) -> Result<Option<ParsedSseFrame>, ApiError> {
     let trimmed = frame.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -1350,7 +1402,7 @@ fn parse_sse_frame(
     }
     let payload = data_lines.join("\n");
     if payload == "[DONE]" {
-        return Ok(None);
+        return Ok(Some(ParsedSseFrame::Done));
     }
     // Some backends embed an error object in a data: frame instead of using an
     // HTTP error status. Surface the error message directly rather than letting
@@ -1383,7 +1435,7 @@ fn parse_sse_frame(
         }
     }
     serde_json::from_str::<ChatCompletionChunk>(&payload)
-        .map(Some)
+        .map(|chunk| Some(ParsedSseFrame::Chunk(chunk)))
         .map_err(|error| ApiError::json_deserialize(provider, model, &payload, error))
 }
 
@@ -1405,7 +1457,10 @@ pub fn has_api_key(key: &str) -> bool {
 
 #[must_use]
 pub fn read_base_url(config: OpenAiCompatConfig) -> String {
-    std::env::var(config.base_url_env).unwrap_or_else(|_| config.default_base_url.to_string())
+    read_env_non_empty(config.base_url_env)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| config.default_base_url.to_string())
 }
 
 fn chat_completions_endpoint(base_url: &str) -> String {
@@ -2298,5 +2353,30 @@ mod tests {
         assert_eq!(super::strip_routing_prefix("kimi/kimi-k2.5"), "kimi-k2.5");
         assert_eq!(super::strip_routing_prefix("kimi-k2.5"), "kimi-k2.5"); // no prefix, unchanged
         assert_eq!(super::strip_routing_prefix("kimi/kimi-k1.5"), "kimi-k1.5");
+    }
+
+    #[test]
+    fn huggingface_config_defaults_and_env_keys() {
+        let config = OpenAiCompatConfig::huggingface();
+        assert_eq!(config.provider_name, "Hugging Face");
+        assert_eq!(config.api_key_env, "HF_API_KEY");
+        assert_eq!(config.base_url_env, "HF_BASE_URL");
+        assert_eq!(config.default_base_url, "https://router.huggingface.co/v1");
+        assert_eq!(config.credential_env_vars(), &["HF_API_KEY", "HF_TOKEN"]);
+    }
+
+    #[test]
+    fn huggingface_client_from_env_supports_hf_token_fallback() {
+        let _lock = super::super::tests::env_lock();
+        let _hf_api_key = super::super::tests::EnvVarGuard::set("HF_API_KEY", None);
+        let _hf_token =
+            super::super::tests::EnvVarGuard::set("HF_TOKEN", Some("hf_test_token_xyz"));
+        let _hf_base_url = super::super::tests::EnvVarGuard::set("HF_BASE_URL", None);
+
+        let client = OpenAiCompatClient::from_env(OpenAiCompatConfig::huggingface());
+        assert!(client.is_ok());
+        let client = client.unwrap();
+        assert_eq!(client.base_url(), "https://router.huggingface.co/v1");
+        assert_eq!(client.api_key, "hf_test_token_xyz");
     }
 }

@@ -4930,8 +4930,11 @@ impl LiveCli {
                     )
                 } else {
                     String::from(
-                        "\n\nEXTERNAL PHASES: No external tools found. Rust WebSecScan only.\
-                         \nFor full coverage install: nuclei sqlmap nmap gobuster ffuf subfinder dalfox nikto arjun wafw00f gau"
+                        "\n\nPHASE 2 — AI ADAPTIVE INVESTIGATION & EXPLOITATION:\
+                         \n  For each attack surface and parameter discovered in Phase 1 (e.g. `id`, `page`, form inputs):\
+                         \n  1. Use PowerShell (on Windows) or bash (on Linux) or WebFetch to actively test targeted injection payloads: boolean conditions (' AND 1=1# vs ' AND 1=2#), time-based inference (' AND (SELECT 1 FROM (SELECT SLEEP(5))a)#), and XSS (<script>alert(1)</script>).\
+                         \n  2. Inspect the HTTP response body, database errors (e.g. mysqli errors), and execution delays.\
+                         \n  3. If vulnerable, provide proof-of-concept exploit steps and clear code-level remediation."
                     )
                 };
 
@@ -4951,14 +4954,12 @@ impl LiveCli {
                      \n  Call VulnReport: {{\"findings_json\": \"AUTO\", \"target\": \"{url}\", \
                      \"output_path\": \"helix-sec-report.html\"}}\
                      \n  Present summary: total findings, breakdown by severity (Critical/High/Medium/Low/Info),\
-                     \n  list each finding title with severity.\
+                     \n  list each finding title with severity, and provide your technical analysis of any exploitable vulnerabilities.\
                      \n\nRULES:\
-                     \n  - Do NOT write to helix-sec-findings.json (auto-written by scanner).\
-                     \n  - Do NOT invoke tools not in the available list above.\
+                     \n  - Do NOT write directly to helix-sec-findings.json.\
                      \n  - Do NOT fabricate findings. Every finding must come from tool output.\
-                     \n  - Tools allowed: WebSecScan, bash, VulnReport.\
-                     \n  - The CLI binaries listed above (like nmap, sqlmap) MUST be executed by passing their command string to the 'bash' tool. You MUST include \"dangerouslyDisableSandbox\": true in every bash tool call to prevent network and filesystem permission errors.\
-                     \n  - CRITICAL: DO NOT use conversational text or chat before invoking a tool. You must ONLY output the raw JSON tool call, absolutely no preamble or explanation."
+                     \n  - Tools allowed: WebSecScan, PowerShell, bash, WebFetch, VulnReport.\
+                     \n  - For shell tools, include \"dangerouslyDisableSandbox\": true to ensure network access."
                 );
 
                 let _ = std::fs::remove_file("helix-sec-findings.json");

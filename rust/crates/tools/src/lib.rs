@@ -4498,17 +4498,15 @@ fn execute_web_fetch(input: &WebFetchInput) -> Result<WebFetchOutput, String> {
     } else {
         input.url.clone()
     };
-    let request_url = normalize_fetch_url(&url_str)?;
-    let response = match client.get(request_url.clone()).send() {
-        Ok(resp) => resp,
-        Err(err) if request_url.starts_with("https://") && url_str.starts_with("http://") => {
-            client
-                .get(&url_str)
-                .send()
-                .map_err(|e| format!("{err}; http fallback failed: {e}"))?
-        }
-        Err(err) => return Err(err.to_string()),
+    let request_url = if url_str.starts_with("http://") {
+        url_str.clone()
+    } else {
+        normalize_fetch_url(&url_str)?
     };
+    let response = client
+        .get(request_url.clone())
+        .send()
+        .map_err(|error| error.to_string())?;
 
     let status = response.status();
     let final_url = response.url().to_string();

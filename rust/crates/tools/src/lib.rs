@@ -262,6 +262,8 @@ impl GlobalToolRegistry {
                             | "REPL"
                             | "PowerShell"
                             | "WebSecScan"
+                            | "VulnScan"
+                            | "vuln_scan"
                             | "VulnReport"
                     )
                 } else {
@@ -1284,7 +1286,7 @@ fn execute_tool_with_enforcer(
             from_value::<GrepSearchInput>(input).and_then(run_grep_search)
         }
         "WebFetch" => from_value::<WebFetchInput>(input).and_then(run_web_fetch),
-        "WebSecScan" | "run_web_sec_scan" => {
+        "WebSecScan" | "run_web_sec_scan" | "VulnScan" | "vuln_scan" | "web_sec_scan" => {
             from_value::<WebSecScanInput>(input).and_then(run_web_sec_scan)
         }
         "VulnReport" => from_value::<VulnReportInput>(input).and_then(run_vuln_report),
@@ -1469,7 +1471,11 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
             scan_type,
             payloads,
             test_urls,
-        } => (url, scan_type, payloads, test_urls),
+        } => {
+            let url = url.trim().trim_matches('"').to_string();
+            let scan_type = scan_type.trim().trim_matches('"').to_string();
+            (url, scan_type, payloads, test_urls)
+        }
     };
 
     let client = reqwest::blocking::Client::builder()

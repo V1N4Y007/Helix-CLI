@@ -1417,12 +1417,13 @@ fn levenshtein_distance(left: &str, right: &str) -> usize {
     previous[right_chars.len()]
 }
 
-fn resolve_model_alias(model: &str) -> &str {
-    match model {
-        "opus" => "claude-opus-4-6",
-        "sonnet" => "claude-sonnet-4-6",
-        "haiku" => "claude-haiku-4-5-20251213",
-        _ => model,
+fn resolve_model_alias(model: &str) -> String {
+    let resolved = api::resolve_model_alias(model);
+    match resolved.as_str() {
+        "opus" => "claude-opus-4-6".to_string(),
+        "sonnet" => "claude-sonnet-4-6".to_string(),
+        "haiku" => "claude-haiku-4-5-20251213".to_string(),
+        _ => resolved,
     }
 }
 
@@ -1432,9 +1433,9 @@ fn resolve_model_alias(model: &str) -> &str {
 fn resolve_model_alias_with_config(model: &str) -> String {
     let trimmed = model.trim();
     if let Some(resolved) = config_alias_for_current_dir(trimmed) {
-        return resolve_model_alias(&resolved).to_string();
+        return resolve_model_alias(&resolved);
     }
-    resolve_model_alias(trimmed).to_string()
+    resolve_model_alias(trimmed)
 }
 
 /// Validate model syntax at parse time.

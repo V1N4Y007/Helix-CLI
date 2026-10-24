@@ -1447,7 +1447,7 @@ fn validate_model_syntax(model: &str) -> Result<(), String> {
     }
     // Known aliases are always valid
     match trimmed {
-        "opus" | "sonnet" | "haiku" | "kimi" => return Ok(()),
+        "opus" | "sonnet" | "haiku" | "kimi" | "secgpt" => return Ok(()),
         _ => {}
     }
     // Check for spaces (malformed)

@@ -11,3 +11,5 @@ archive/
 .clawhip/
 status-help.txt
 .claw/plugins/
+.env
+.env.*

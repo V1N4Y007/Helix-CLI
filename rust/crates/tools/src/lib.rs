@@ -3959,7 +3959,9 @@ struct GlobSearchInputValue {
 
 #[derive(Debug, Deserialize)]
 struct WebFetchInput {
+    #[serde(default)]
     url: String,
+    #[serde(default)]
     prompt: String,
 }
 
@@ -4471,11 +4473,42 @@ struct SearchHit {
 fn execute_web_fetch(input: &WebFetchInput) -> Result<WebFetchOutput, String> {
     let started = Instant::now();
     let client = build_http_client()?;
-    let request_url = normalize_fetch_url(&input.url)?;
-    let response = client
-        .get(request_url.clone())
-        .send()
-        .map_err(|error| error.to_string())?;
+    let url_str = if input.url.trim().is_empty() {
+        if let Some(pos) = input.prompt.find("http://").or_else(|| input.prompt.find("https://")) {
+            let slice = &input.prompt[pos..];
+            slice
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| {
+                    !c.is_alphanumeric()
+                        && c != '/'
+                        && c != ':'
+                        && c != '.'
+                        && c != '?'
+                        && c != '='
+                        && c != '&'
+                        && c != '-'
+                        && c != '_'
+                })
+                .to_string()
+        } else {
+            return Err("Missing url in WebFetch input".to_string());
+        }
+    } else {
+        input.url.clone()
+    };
+    let request_url = normalize_fetch_url(&url_str)?;
+    let response = match client.get(request_url.clone()).send() {
+        Ok(resp) => resp,
+        Err(err) if request_url.starts_with("https://") && url_str.starts_with("http://") => {
+            client
+                .get(&url_str)
+                .send()
+                .map_err(|e| format!("{err}; http fallback failed: {e}"))?
+        }
+        Err(err) => return Err(err.to_string()),
+    };
 
     let status = response.status();
     let final_url = response.url().to_string();

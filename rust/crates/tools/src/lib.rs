@@ -1479,7 +1479,7 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
     };
 
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(10))
         .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::limited(5))
         .user_agent(

@@ -7711,12 +7711,21 @@ fn execute_shell_command(
     timeout: Option<u64>,
     run_in_background: Option<bool>,
 ) -> std::io::Result<runtime::BashCommandOutput> {
+    let trimmed_cmd = command.trim();
+    let cleaned_cmd = if (trimmed_cmd.starts_with('"') && trimmed_cmd.ends_with('"') && trimmed_cmd.len() >= 2)
+        || (trimmed_cmd.starts_with('\'') && trimmed_cmd.ends_with('\'') && trimmed_cmd.len() >= 2)
+    {
+        trimmed_cmd[1..trimmed_cmd.len() - 1].trim()
+    } else {
+        trimmed_cmd
+    };
+
     if run_in_background.unwrap_or(false) {
         let child = std::process::Command::new(shell)
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
-            .arg(command)
+            .arg(cleaned_cmd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -7745,7 +7754,7 @@ fn execute_shell_command(
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
-        .arg(command);
+        .arg(cleaned_cmd);
     process
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

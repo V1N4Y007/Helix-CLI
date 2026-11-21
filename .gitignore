@@ -14,3 +14,4 @@ status-help.txt
 .env
 .env.*
 *.pptx
+*.docx

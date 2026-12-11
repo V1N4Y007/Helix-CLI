@@ -11,6 +11,9 @@ archive/
 .clawhip/
 status-help.txt
 .claw/plugins/
+.sandbox-home/
+.sandbox-tmp/
+.clawd-todos.json
 .env
 .env.*
 *.pptx

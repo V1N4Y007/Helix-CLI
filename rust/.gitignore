@@ -21,3 +21,7 @@ test*.py
 out.txt
 system_prompt.txt
 zenmux_models.json
+.sandbox-home/
+.sandbox-tmp/
+.clawd-todos.json
+models.json

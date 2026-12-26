@@ -11,6 +11,7 @@
   <img alt="Platform: Windows | Linux | Kali" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Kali-blue?style=flat-square">
   <img alt="Focus: Offensive & Web Security" src="https://img.shields.io/badge/focus-AppSec%20%26%20Pentesting-red?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square">
+  <a href="https://toolindex.org/tools/helix-cli-8d5119bc/"><img alt="Listed in ToolIndex" src="https://toolindex.org/badges/helix-cli-8d5119bc.svg"></a>
 </p>
 
 > [!CAUTION]

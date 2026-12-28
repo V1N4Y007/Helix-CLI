@@ -15,7 +15,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::attack_graph::AttackGraph;
-use crate::verification::verify_findings_batch;
 
 /// Quantitative benchmark metrics for a security scan run.
 #[derive(Debug, Clone, Serialize)]
@@ -340,14 +339,12 @@ pub fn run_local_benchmark() -> Result<BenchmarkReport, String> {
 
     let raw_json = raw_result?;
     let parsed: Value = serde_json::from_str(&raw_json).map_err(|e| e.to_string())?;
-    let mut findings = parsed
+    let findings = parsed
         .get("findings")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
 
-    // Ensure verification ran (idempotent if WebSecScan already verified)
-    let _ = verify_findings_batch(&mut findings);
     let elapsed_ms = start.elapsed().as_millis();
 
     Ok(evaluate_findings(&base_url, &findings, elapsed_ms))

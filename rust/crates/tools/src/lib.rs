@@ -1727,10 +1727,12 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
                     .query_pairs()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect();
+                let port_suffix = pu.port().map_or_else(String::new, |p| format!(":{p}"));
                 let base_path = format!(
-                    "{}://{}{}",
+                    "{}://{}{}{}",
                     pu.scheme(),
                     pu.host_str().unwrap_or(""),
+                    port_suffix,
                     pu.path()
                 );
                 if !params.is_empty() {

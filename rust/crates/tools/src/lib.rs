@@ -1,3 +1,7 @@
+pub mod attack_graph;
+pub mod sec_bench;
+pub mod verification;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -265,6 +269,9 @@ impl GlobalToolRegistry {
                             | "VulnScan"
                             | "vuln_scan"
                             | "VulnReport"
+                            | "SecGraph"
+                            | "SecBench"
+                            | "SecVerify"
                     )
                 } else {
                     true
@@ -566,6 +573,69 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::WorkspaceWrite,
+        },
+        ToolSpec {
+            name: "SecGraph",
+            description: "Query and update the persistent HELIX-SEC attack & asset graph (helix-sec-graph.json). Use action='summary' for compact state, 'ingest_findings' to load helix-sec-findings.json, 'upsert_node', 'add_edge', 'query', 'attack_paths', or 'clear'.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["summary", "ingest_findings", "upsert_node", "add_edge", "query", "attack_paths", "clear"]
+                    },
+                    "target": { "type": "string" },
+                    "findings_path": { "type": "string" },
+                    "graph_path": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "key": { "type": "string" },
+                    "label": { "type": "string" },
+                    "properties": { "type": "object" },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "note": { "type": "string" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::WorkspaceWrite,
+        },
+        ToolSpec {
+            name: "SecBench",
+            description: "Run the in-process ground-truth security benchmark harness against an ephemeral target with known vulnerabilities and false-positive traps, returning Precision, Recall, F1, and AttackGraph metrics.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::DangerFullAccess,
+        },
+        ToolSpec {
+            name: "SecVerify",
+            description: "Deterministically verify vulnerabilities using multi-context boolean/time-blind SQLi, context-aware XSS, SSTI, and Open Redirect oracles. Supports mode='batch' (verify helix-sec-findings.json) or mode='probe' (execute LLM-crafted true_payload/false_payload/time_payload/xss_payload across query, form, or json bodies).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["batch", "probe"] },
+                    "findings_path": { "type": "string" },
+                    "target": { "type": "string" },
+                    "graph_path": { "type": "string" },
+                    "url": { "type": "string" },
+                    "method": { "type": "string" },
+                    "param": { "type": "string" },
+                    "body_mode": { "type": "string", "enum": ["query", "form", "json"] },
+                    "vuln_class": { "type": "string" },
+                    "true_payload": { "type": "string" },
+                    "false_payload": { "type": "string" },
+                    "time_payload": { "type": "string" },
+                    "xss_payload": { "type": "string" },
+                    "expected_canary": { "type": "string" },
+                    "delay_threshold_ms": { "type": "integer" }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::DangerFullAccess,
         },
         ToolSpec {
             name: "WebSearch",
@@ -1290,6 +1360,12 @@ fn execute_tool_with_enforcer(
             from_value::<WebSecScanInput>(input).and_then(run_web_sec_scan)
         }
         "VulnReport" => from_value::<VulnReportInput>(input).and_then(run_vuln_report),
+        "SecGraph" => from_value::<attack_graph::SecGraphInput>(input)
+            .and_then(attack_graph::run_sec_graph),
+        "SecBench" => sec_bench::run_local_benchmark()
+            .and_then(|report| serde_json::to_string_pretty(&report).map_err(|e| e.to_string())),
+        "SecVerify" => from_value::<verification::SecVerifyInput>(input)
+            .and_then(verification::run_sec_verify),
         "WebSearch" => from_value::<WebSearchInput>(input).and_then(run_web_search),
         "TodoWrite" => from_value::<TodoWriteInput>(input).and_then(run_todo_write),
         "Skill" => from_value::<SkillInput>(input).and_then(run_skill),
@@ -2394,6 +2470,10 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
         }
     }
 
+    let (verified_count, unverified_count) =
+        verification::verify_findings_batch(&mut deduped_findings)
+            .unwrap_or((0, deduped_findings.len()));
+
     let findings_path = std::path::PathBuf::from("helix-sec-findings.json");
     let mut all_findings: Vec<serde_json::Value> = Vec::new();
     if findings_path.exists() {
@@ -2427,6 +2507,12 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
         serde_json::to_string_pretty(&all_findings).unwrap_or_else(|_| "[]".to_string()),
     );
 
+    let graph_path = std::path::PathBuf::from(attack_graph::DEFAULT_GRAPH_PATH);
+    if let Ok(mut graph) = attack_graph::AttackGraph::load_or_default(&graph_path) {
+        graph.ingest_findings(&url, &deduped_findings);
+        let _ = graph.save(&graph_path);
+    }
+
     to_pretty_json(json!({
         "target": url,
         "scan_type": scan_type,
@@ -2437,6 +2523,8 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
         "discovered_parameters": discovered_params.iter().map(|(ep, p, m)| format!("{ep} [{m}] -> {p}")).collect::<Vec<_>>(),
         "payloads_tested": payloads.len(),
         "findings_count": deduped_findings.len(),
+        "verified_count": verified_count,
+        "unverified_count": unverified_count,
         "findings": deduped_findings
     }))
 }
@@ -5381,8 +5469,15 @@ fn build_agent_system_prompt(subagent_type: &str) -> Result<Vec<String>, String>
         "unknown",
     )
     .map_err(|error| error.to_string())?;
+    let role_guidance = match subagent_type {
+        "sec-recon" => "You are the HELIX-SEC Recon Specialist. Start with a clean context, discover endpoints/parameters/technologies using WebSecScan (scan_type='recon') and WebFetch, and record all discovered assets in SecGraph. Return a concise attack-surface summary.",
+        "sec-scanner" => "You are the HELIX-SEC Vulnerability Scanner Specialist. Read the compact attack surface from SecGraph first, run targeted WebSecScan or authorized CLI tools against discovered parameters, and persist findings into SecGraph.",
+        "sec-verifier" => "You are the HELIX-SEC Verification Specialist. Read candidate findings from SecGraph/helix-sec-findings.json, deterministically verify exploitability (differential SQLi, unencoded HTML XSS, SSTI math canary, Location-header Open Redirect), filter out false positives, and record VerificationEvidence nodes in SecGraph.",
+        "sec-reporter" => "You are the HELIX-SEC Reporting Specialist. Query SecGraph (summary + attack_paths) and generate the final HTML report via VulnReport, highlighting verified vs. unverified findings and attack paths.",
+        _ => "Work only on the delegated task, use only the tools available to you, do not ask the user questions, and finish with a concise result.",
+    };
     prompt.push(format!(
-        "You are a background sub-agent of type `{subagent_type}`. Work only on the delegated task, use only the tools available to you, do not ask the user questions, and finish with a concise result."
+        "You are a background sub-agent of type `{subagent_type}`. {role_guidance}"
     ));
     Ok(prompt)
 }
@@ -5451,6 +5546,23 @@ fn allowed_tools_for_subagent(subagent_type: &str) -> BTreeSet<String> {
             "glob_search",
             "grep_search",
             "ToolSearch",
+        ],
+        "sec-recon" | "sec-scanner" | "sec-verifier" => vec![
+            "WebSecScan",
+            "WebFetch",
+            "SecGraph",
+            "SecVerify",
+            "read_file",
+            "bash",
+            "PowerShell",
+            "StructuredOutput",
+        ],
+        "sec-reporter" => vec![
+            "SecGraph",
+            "VulnReport",
+            "read_file",
+            "write_file",
+            "StructuredOutput",
         ],
         _ => vec![
             "bash",
@@ -6795,6 +6907,10 @@ fn normalize_subagent_type(subagent_type: Option<&str>) -> String {
         }
         "clawguide" | "clawguideagent" | "guide" => String::from("claw-guide"),
         "statusline" | "statuslinesetup" => String::from("statusline-setup"),
+        "secrecon" | "recon" | "reconagent" => String::from("sec-recon"),
+        "secscanner" | "scanner" | "vulnscanner" => String::from("sec-scanner"),
+        "secverifier" | "pocverifier" => String::from("sec-verifier"),
+        "secreporter" | "reporter" => String::from("sec-reporter"),
         _ => trimmed.to_string(),
     }
 }

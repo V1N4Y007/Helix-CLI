@@ -56,7 +56,7 @@ use tools::{
     execute_tool, mvp_tool_specs, GlobalToolRegistry, RuntimeToolDefinition, ToolSearchOutput,
 };
 
-const DEFAULT_MODEL: &str = "z-ai/glm-5.1";
+const DEFAULT_MODEL: &str = "openai/qwen3-coder-abliterated:30b";
 
 /// #148: Model provenance for `claw status` JSON/text output. Records where
 /// the resolved model string came from so claws don't have to re-read argv
@@ -401,7 +401,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 None
             };
             let effective_prompt = merge_prompt_with_stdin(&prompt, stdin_context.as_deref());
-            let mut cli = LiveCli::new(model, true, allowed_tools, permission_mode)?;
+            let resolved_model = resolve_repl_model(model);
+            let mut cli = LiveCli::new(resolved_model, true, allowed_tools, permission_mode)?;
             cli.set_reasoning_effort(reasoning_effort.clone());
             cli.apply_config_agent_mode(&reasoning_effort);
             cli.run_turn_with_output(&effective_prompt, output_format, compact)?;
@@ -1457,9 +1458,18 @@ fn validate_model_syntax(model: &str) -> Result<(), String> {
             "invalid model syntax: '{trimmed}' contains spaces. Use provider/model format or known alias"
         ));
     }
-    // Check provider/model format: provider_id/model_id
+    // Check provider/model format: provider_id/model_id (allow nested namespaces
+    // for OpenAI-compatible routers like ollama/, openrouter/, and openai/, e.g.
+    // `ollama/huihui_ai/qwen3-coder-abliterated:30b-a3b-instruct-q4_K_M` or
+    // `openrouter/z-ai/glm-5.3:free`).
     let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+    let allows_nested = matches!(parts.first().copied(), Some("ollama" | "openrouter" | "openai"));
+    let invalid_parts = if allows_nested {
+        parts.len() < 2 || parts.iter().any(|part| part.is_empty())
+    } else {
+        parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty()
+    };
+    if invalid_parts {
         // #154: hint if the model looks like it belongs to a different provider
         let mut err_msg = format!(
             "invalid model syntax: '{trimmed}'. Expected provider/model (e.g., anthropic/claude-opus-4-6) or known alias (opus, sonnet, haiku)"
@@ -4926,43 +4936,53 @@ impl LiveCli {
                     format!(
                         "{phases}\
                          \n\nPHASE RULES: Run in order. Feed earlier output into later phases as targets.\
-                         \nTimeout any single command at 120s. Only use tools listed as available above."
+                         \nTimeout any single command at 120s. Only use tools listed as available above.\
+                         \nAfter external tools run, use SecVerify (mode='probe') to craft context-aware follow-up payloads and deterministically verify any candidate findings, then sync to SecGraph."
                     )
                 } else {
                     String::from(
-                        "\n\nPHASE 2 — AI ADAPTIVE INVESTIGATION & EXPLOITATION:\
-                         \n  For each attack surface and parameter discovered in Phase 1 (e.g. `id`, `page`, form inputs):\
-                         \n  1. Use PowerShell (on Windows) or bash (on Linux) or WebFetch to actively test targeted injection payloads: boolean conditions (' AND 1=1# vs ' AND 1=2#), time-based inference (' AND (SELECT 1 FROM (SELECT SLEEP(5))a)#), and XSS (<script>alert(1)</script>).\
-                         \n  2. Inspect the HTTP response body, database errors (e.g. mysqli errors), and execution delays.\
-                         \n  3. If vulnerable, provide proof-of-concept exploit steps and clear code-level remediation."
+                        "\n\nPHASE 2 — ADAPTIVE LLM EXPLOITATION & DETERMINISTIC VERIFICATION:\
+                         \n  For each attack surface and parameter discovered in Phase 1 (e.g. `id`, `page`, form inputs, JSON endpoints):\
+                         \n  1. Inspect the actual HTTP response, parameter type (numeric vs string), and reflection context (HTML tag vs attribute vs JS string).\
+                         \n  2. Craft target-specific payloads dynamically and execute them with SecVerify (mode='probe', specifying body_mode='query'|'form'|'json', vuln_class='sqli'|'xss'|'ssti'|'redirect', and your custom true_payload/false_payload/time_payload/xss_payload) so the deterministic oracle confirms exploitability.\
+                         \n  3. Also run SecVerify (mode='batch', target=url) to re-verify all accumulated findings and update SecGraph."
                     )
                 };
 
                 let prompt = format!(
-                    "You are HELIX-SEC, an autonomous multi-phase penetration testing engine.\
+                    "You are HELIX-SEC Coordinator, an autonomous multi-agent penetration testing orchestrator.\
                      \nTarget: {url}\
                      \n\n{tool_status}\
                      \n{syntax_note}\
-                     \n\nPHASE 1 — RUST SCANNER (ALWAYS FIRST, MANDATORY):\
+                     \n\nMULTI-AGENT & GRAPH WORKFLOW (FRESH-CONTEXT SPECIALISTS):\
+                     \n  You may either execute phases directly OR delegate independent phases to fresh-context specialist sub-agents via the Agent tool:\
+                     \n  - `sec-recon`: Attack surface discovery & header/tech fingerprinting -> updates SecGraph.\
+                     \n  - `sec-scanner`: Targeted scanning & external CLI orchestration -> updates SecGraph.\
+                     \n  - `sec-verifier`: Crafts adaptive context-aware payloads via SecVerify (mode='probe') & runs SecVerify (mode='batch') -> writes VerificationEvidence into SecGraph.\
+                     \n  - `sec-reporter`: Queries SecGraph (summary + attack_paths) and generates VulnReport.\
+                     \n\nPHASE 1 — RUST SCANNER & GRAPH SEED (ALWAYS FIRST, MANDATORY):\
                      \n  Call WebSecScan: {{\"url\": \"{url}\", \"scan_type\": \"full\", \
                      \"payloads\": [\"' OR 1=1--\", \"<script>alert(1)</script>\"]}}\
-                     \n  Crawls target, finds all forms/parameters, runs payload suite, checks headers.\
-                     \n  The discovered_parameters in the result are your attack surface map for all later phases.\
-                     \n  On failure: retry once → fallback to curl -sI {url} → if that fails, stop.\
+                     \n  Crawls target, finds all forms/parameters, runs payload suite, verifies findings, and seeds helix-sec-graph.json.\
+                     \n  Inspect `SecGraph` (`action: \"summary\"`) to get the compact attack surface map for all later phases.\
+                     \n  On failure: retry once -> fallback to curl -sI {url} -> if that fails, stop.\
                      {phase_section}\
+                     \n\nVERIFICATION & GRAPH CONSOLIDATION:\
+                     \n  Before reporting, call `SecGraph` (`action: \"attack_paths\"`) and `SecVerify` (`mode: \"batch\"`, `target: \"{url}\"`) so all findings have deterministic verification status.\
                      \n\nFINAL — REPORT:\
                      \n  Call VulnReport: {{\"findings_json\": \"AUTO\", \"target\": \"{url}\", \
                      \"output_path\": \"helix-sec-report.html\"}}\
-                     \n  Present summary: total findings, breakdown by severity (Critical/High/Medium/Low/Info),\
-                     \n  list each finding title with severity, and provide your technical analysis of any exploitable vulnerabilities.\
+                     \n  Present summary: total findings, verified vs unverified count, breakdown by severity (Critical/High/Medium/Low/Info),\
+                     \n  attack paths from SecGraph, and technical analysis of confirmed exploitable vulnerabilities.\
                      \n\nRULES:\
-                     \n  - Do NOT write directly to helix-sec-findings.json.\
+                     \n  - Do NOT write directly to helix-sec-findings.json or helix-sec-graph.json (use WebSecScan/SecVerify/SecGraph).\
                      \n  - Do NOT fabricate findings. Every finding must come from tool output.\
-                     \n  - Tools allowed: WebSecScan, PowerShell, bash, WebFetch, VulnReport.\
+                     \n  - Tools allowed: WebSecScan, SecVerify, SecGraph, Agent, PowerShell, bash, WebFetch, VulnReport.\
                      \n  - For shell tools, include \"dangerouslyDisableSandbox\": true to ensure network access."
                 );
 
                 let _ = std::fs::remove_file("helix-sec-findings.json");
+                let _ = std::fs::remove_file("helix-sec-graph.json");
                 self.run_turn(&prompt)?;
                 false
             }

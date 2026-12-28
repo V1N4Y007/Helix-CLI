@@ -1599,10 +1599,14 @@ fn run_web_sec_scan(input: WebSecScanInput) -> Result<String, String> {
     // ── Phase 1: Multi-level Endpoint Discovery ──────────────────────
     let parsed_base =
         url::Url::parse(&url).unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
+    let base_port_suffix = parsed_base
+        .port()
+        .map_or_else(String::new, |p| format!(":{p}"));
     let base_url = format!(
-        "{}://{}",
+        "{}://{}{}",
         parsed_base.scheme(),
-        parsed_base.host_str().unwrap_or("localhost")
+        parsed_base.host_str().unwrap_or("localhost"),
+        base_port_suffix
     );
     let target_host = parsed_base.host_str().unwrap_or("").to_string();
 
